@@ -1,0 +1,1 @@
+s/.*\(PASS\|FAIL\): custom_settings_relay_lock/\1: custom_settings_relay_lock/p

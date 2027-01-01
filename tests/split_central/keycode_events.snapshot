@@ -1,0 +1,4 @@
+PASS: custom_settings_relay_lock write locked=0/1 unlocked=1/0
+PASS: custom_settings_relay_lock save locked=0/1 unlocked=1/0
+PASS: custom_settings_relay_lock discard locked=0/1 unlocked=1/0
+PASS: custom_settings_relay_lock reset locked=0/1 unlocked=1/0

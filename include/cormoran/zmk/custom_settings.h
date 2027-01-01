@@ -1291,9 +1291,10 @@ zmk_custom_settings_keyspace_find_for_key(const char *custom_subsystem_id, const
  * settings-load, background firmware writes) must NOT be bracketed - their
  * notifications are the only signal Studio gets.
  *
- * No-ops when the Studio RPC layer is not built (no notifications exist).
+ * No-ops when neither Studio RPC nor the split relay is built (no
+ * notifications exist).
  */
-#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_STUDIO_RPC)
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_PROTOBUF)
 void zmk_custom_settings_notify_suppress_begin(void);
 void zmk_custom_settings_notify_suppress_end(void);
 #else

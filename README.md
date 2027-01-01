@@ -128,6 +128,10 @@ CONFIG_ZMK_CUSTOM_SETTINGS_SPLIT_RPC_RELAY=y
 # CONFIG_ZMK_SPLIT_RELAY_EVENT_DATA_LEN=256
 ```
 
+The central only relays a change to the peripherals while Studio is unlocked,
+whatever the write permission of the setting. It does not know the settings of
+the peripherals, and the peripherals do not know the lock state.
+
 Only the central half needs `CONFIG_ZMK_CUSTOM_SETTINGS_STUDIO_RPC=y`. Split
 peripherals can leave Studio and custom settings Studio RPC disabled; enabling
 `CONFIG_ZMK_CUSTOM_SETTINGS_SPLIT_RPC_RELAY` is enough to build the protobuf
