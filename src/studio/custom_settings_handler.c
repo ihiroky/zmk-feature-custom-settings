@@ -1206,14 +1206,10 @@ static inline bool notify_suppressed(void) { return notify_suppress_depth > 0; }
 /* Public wrappers (declared in custom_settings.h) so a module that mutates
  * custom settings from inside its own Studio RPC subsystem handler can suppress
  * the redundant self-notification, the same way this module brackets its own
- * RPC dispatch below. Defined only when the header exposes them as extern (the
- * CONFIG_ZMK_CUSTOM_SETTINGS_STUDIO_RPC=n build gets inline no-ops instead), so
- * a peripheral-relay build that compiles this file without local Studio RPC
- * does not collide with those inline definitions. */
-#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_STUDIO_RPC)
+ * RPC dispatch below. A peripheral without Studio RPC needs them too, as its
+ * notifications are relayed to the central. */
 void zmk_custom_settings_notify_suppress_begin(void) { notify_suppress_begin(); }
 void zmk_custom_settings_notify_suppress_end(void) { notify_suppress_end(); }
-#endif
 
 #if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_TEST)
 /* Counts notifications that were actually queued (i.e. not suppressed).
@@ -2374,87 +2370,24 @@ static bool should_relay_to_peripherals(const cormoran_zmk_custom_settings_Reque
     }
 }
 
+/* The settings a peripheral holds need not be registered here, so their permissions are unknown.
+ * The peripheral has no lock state to check either. Ask for unlocking before relaying any change.
+ */
 static bool relay_request_unlock_required(const cormoran_zmk_custom_settings_Request *req) {
     if (studio_is_unlocked()) {
         return false;
     }
 
-    switch (req->which_request_type) {
-    case cormoran_zmk_custom_settings_Request_list_settings_tag: {
-        struct zmk_custom_settings_setting_scope scope;
-        if (setting_scope_to_private(&req->request_type.list_settings.scope, &scope) < 0) {
-            return false;
-        }
-
-        return scope_has_permission(&scope, ZMK_CUSTOM_SETTING_PERMISSION_SECURE, true);
+    if (req->which_request_type != cormoran_zmk_custom_settings_Request_list_settings_tag) {
+        return true;
     }
-    case cormoran_zmk_custom_settings_Request_write_setting_tag: {
-        struct zmk_custom_settings_setting_ref ref;
-        if (setting_ref_to_private(&req->request_type.write_setting.setting, &ref) < 0) {
-            return false;
-        }
 
-        struct zmk_custom_setting_value value;
-        bool value_is_array = false;
-        uint32_t array_index = 0;
-        uint32_t array_size = 0;
-        if (proto_to_value(&req->request_type.write_setting.value, &g_write_value_decode_scratch,
-                           &value, &value_is_array, &array_index, &array_size) < 0) {
-            return false;
-        }
-        if (value_is_array) {
-            ref.has_array_index = true;
-            ref.array_index = array_index;
-        }
-
-        const struct zmk_custom_setting *setting = setting_for_ref(&ref);
-        return setting && setting->write_permission == ZMK_CUSTOM_SETTING_PERMISSION_SECURE;
-    }
-    case cormoran_zmk_custom_settings_Request_push_back_array_tag: {
-        struct zmk_custom_settings_setting_ref ref;
-        if (setting_ref_to_private(&req->request_type.push_back_array.setting, &ref) < 0) {
-            return false;
-        }
-
-        const struct zmk_custom_setting *setting = array_for_ref(&ref);
-        return setting && setting->write_permission == ZMK_CUSTOM_SETTING_PERMISSION_SECURE;
-    }
-    case cormoran_zmk_custom_settings_Request_pop_back_array_tag: {
-        struct zmk_custom_settings_setting_ref ref;
-        if (setting_ref_to_private(&req->request_type.pop_back_array.setting, &ref) < 0) {
-            return false;
-        }
-
-        const struct zmk_custom_setting *setting = array_for_ref(&ref);
-        return setting && setting->write_permission == ZMK_CUSTOM_SETTING_PERMISSION_SECURE;
-    }
-    case cormoran_zmk_custom_settings_Request_save_settings_tag: {
-        struct zmk_custom_settings_setting_scope scope;
-        if (setting_scope_to_private(&req->request_type.save_settings.scope, &scope) < 0) {
-            return false;
-        }
-
-        return scope_has_permission(&scope, ZMK_CUSTOM_SETTING_PERMISSION_SECURE, false);
-    }
-    case cormoran_zmk_custom_settings_Request_discard_settings_tag: {
-        struct zmk_custom_settings_setting_scope scope;
-        if (setting_scope_to_private(&req->request_type.discard_settings.scope, &scope) < 0) {
-            return false;
-        }
-
-        return scope_has_permission(&scope, ZMK_CUSTOM_SETTING_PERMISSION_SECURE, false);
-    }
-    case cormoran_zmk_custom_settings_Request_reset_settings_tag: {
-        struct zmk_custom_settings_setting_scope scope;
-        if (setting_scope_to_private(&req->request_type.reset_settings.scope, &scope) < 0) {
-            return false;
-        }
-
-        return scope_has_permission(&scope, ZMK_CUSTOM_SETTING_PERMISSION_SECURE, false);
-    }
-    default:
+    struct zmk_custom_settings_setting_scope scope;
+    if (setting_scope_to_private(&req->request_type.list_settings.scope, &scope) < 0) {
         return false;
     }
+
+    return scope_has_permission(&scope, ZMK_CUSTOM_SETTING_PERMISSION_SECURE, true);
 }
 #endif
 
@@ -2630,6 +2563,10 @@ static int request_to_relay_request(const cormoran_zmk_custom_settings_Request *
     return 0;
 }
 
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_TEST)
+static uint32_t relay_count_for_test;
+#endif
+
 static int relay_request_to_peripherals(const cormoran_zmk_custom_settings_Request *req) {
     struct zmk_custom_settings_relay_request relay_request;
 
@@ -2638,6 +2575,9 @@ static int relay_request_to_peripherals(const cormoran_zmk_custom_settings_Reque
         return ret;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_TEST)
+    relay_count_for_test++;
+#endif
     return raise_zmk_custom_settings_relay_request(relay_request);
 }
 
@@ -3048,6 +2988,9 @@ static bool custom_settings_rpc_handle_request(const zmk_custom_CallRequest *raw
             }
         } else {
             LOG_INF("Custom settings skipped peripheral relay because unlock is required");
+            if (req.which_request_type != cormoran_zmk_custom_settings_Request_list_settings_tag) {
+                set_error(resp, "Unlock required");
+            }
         }
     }
 #endif
@@ -4081,56 +4024,6 @@ static int custom_settings_rpc_suppresses_notification_test_init(void) {
 SYS_INIT(custom_settings_rpc_suppresses_notification_test_init, APPLICATION, 99);
 
 /*
- * The PUBLIC suppress API (zmk_custom_settings_notify_suppress_begin/end) lets
- * another module suppress the self-notification of a core write it drives from
- * its own Studio RPC handler. A direct write inside the bracket must submit no
- * notification; the same write outside it must submit one. (This is what
- * zmk-feature-runtime-macro uses so its CreateMacro/etc. RPCs do not fire a
- * redundant custom-settings notification that would starve the RPC response
- * and overflow the RPC thread stack.)
- */
-static int custom_settings_public_suppress_test_init(void) {
-    const char *subsys = "test";
-    const char *key = "int_value";
-    struct zmk_custom_setting_value value = ZMK_CUSTOM_SETTING_VALUE_INT32(33);
-
-    notify_submit_count_for_test = 0;
-    zmk_custom_settings_notify_suppress_begin();
-    int ret =
-        zmk_custom_setting_write_by_key(subsys, key, &value, ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
-    zmk_custom_settings_notify_suppress_end();
-    if (ret < 0) {
-        LOG_ERR("public suppress regression: bracketed write failed: %d", ret);
-        return ret;
-    }
-    uint32_t suppressed_count = notify_submit_count_for_test;
-    if (suppressed_count != 0) {
-        LOG_ERR("public suppress regression: bracketed write submitted %u notification(s)",
-                suppressed_count);
-        return -EINVAL;
-    }
-
-    /* After end(), the depth is back to 0, so a plain write notifies again. */
-    notify_submit_count_for_test = 0;
-    value = ZMK_CUSTOM_SETTING_VALUE_INT32(44);
-    ret =
-        zmk_custom_setting_write_by_key(subsys, key, &value, ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
-    if (ret < 0) {
-        return ret;
-    }
-    if (notify_submit_count_for_test == 0) {
-        LOG_ERR("public suppress regression: write after end() submitted no notification");
-        return -EINVAL;
-    }
-
-    LOG_INF("PASS: custom_settings_public_suppress suppressed=%u after=%u", suppressed_count,
-            notify_submit_count_for_test);
-    return 0;
-}
-
-SYS_INIT(custom_settings_public_suppress_test_init, APPLICATION, 99);
-
-/*
  * ZMK's official factory reset (Studio core `reset_settings` RPC) must wipe
  * custom settings via our registered ZMK_RPC_SUBSYSTEM_SETTINGS_RESET callback.
  * Persist a non-default value, drive the SAME iterator ZMK's core handler uses
@@ -4479,4 +4372,137 @@ static int custom_settings_split_peripheral_relay_test_init(void) {
 }
 
 SYS_INIT(custom_settings_split_peripheral_relay_test_init, APPLICATION, 99);
+#endif
+
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_TEST)
+/*
+ * The PUBLIC suppress API (zmk_custom_settings_notify_suppress_begin/end) lets
+ * another module suppress the self-notification of a core write it drives from
+ * its own Studio RPC handler. A direct write inside the bracket must submit no
+ * notification; the same write outside it must submit one. (This is what
+ * zmk-feature-runtime-macro uses so its CreateMacro/etc. RPCs do not fire a
+ * redundant custom-settings notification that would starve the RPC response
+ * and overflow the RPC thread stack.)
+ */
+static int custom_settings_public_suppress_test_init(void) {
+    const char *subsys = "test";
+    const char *key = "int_value";
+    struct zmk_custom_setting_value value = ZMK_CUSTOM_SETTING_VALUE_INT32(33);
+
+    notify_submit_count_for_test = 0;
+    zmk_custom_settings_notify_suppress_begin();
+    int ret =
+        zmk_custom_setting_write_by_key(subsys, key, &value, ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
+    zmk_custom_settings_notify_suppress_end();
+    if (ret < 0) {
+        LOG_ERR("public suppress regression: bracketed write failed: %d", ret);
+        return ret;
+    }
+    uint32_t suppressed_count = notify_submit_count_for_test;
+    if (suppressed_count != 0) {
+        LOG_ERR("public suppress regression: bracketed write submitted %u notification(s)",
+                suppressed_count);
+        return -EINVAL;
+    }
+
+    /* After end(), the depth is back to 0, so a plain write notifies again. */
+    notify_submit_count_for_test = 0;
+    value = ZMK_CUSTOM_SETTING_VALUE_INT32(44);
+    ret =
+        zmk_custom_setting_write_by_key(subsys, key, &value, ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY);
+    if (ret < 0) {
+        return ret;
+    }
+    if (notify_submit_count_for_test == 0) {
+        LOG_ERR("public suppress regression: write after end() submitted no notification");
+        return -EINVAL;
+    }
+
+    LOG_INF("PASS: custom_settings_public_suppress suppressed=%u after=%u", suppressed_count,
+            notify_submit_count_for_test);
+    return 0;
+}
+
+SYS_INIT(custom_settings_public_suppress_test_init, APPLICATION, 99);
+
+#endif
+
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_TEST) &&                                                 \
+    IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_SPLIT_RPC_RELAY) &&                                      \
+    IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && ZMK_CUSTOM_SETTINGS_LOCAL_STUDIO_RPC
+/* Sends the request like a client would. Returns how many requests were relayed. */
+static int relay_lock_test_send(const cormoran_zmk_custom_settings_Request *request,
+                                bool *is_error) {
+    zmk_custom_CallRequest call = zmk_custom_CallRequest_init_zero;
+    pb_ostream_t stream = pb_ostream_from_buffer(call.payload.bytes, sizeof(call.payload.bytes));
+    if (!pb_encode(&stream, cormoran_zmk_custom_settings_Request_fields, request)) {
+        return -EIO;
+    }
+    call.payload.size = stream.bytes_written;
+
+    relay_count_for_test = 0;
+    pb_callback_t encode_response = {0};
+    if (!custom_settings_rpc_handle_request(&call, &encode_response)) {
+        return -EIO;
+    }
+    *is_error =
+        zmk_rpc_custom_subsystem_response_buffer_cormoran_custom_settings.which_response_type ==
+        cormoran_zmk_custom_settings_Response_error_tag;
+    return relay_count_for_test;
+}
+
+static int custom_settings_relay_lock_test_init(void) {
+    cormoran_zmk_custom_settings_Request requests[] = {
+        cormoran_zmk_custom_settings_Request_init_zero,
+        cormoran_zmk_custom_settings_Request_init_zero,
+        cormoran_zmk_custom_settings_Request_init_zero,
+        cormoran_zmk_custom_settings_Request_init_zero,
+    };
+    static const char *const names[] = {"write", "save", "discard", "reset"};
+    cormoran_zmk_custom_settings_SettingScope scope =
+        cormoran_zmk_custom_settings_SettingScope_init_zero;
+    scope.has_key = true;
+    copy_string(scope.key, sizeof(scope.key), "only_on_peripheral");
+    scope.has_source = true;
+    scope.source = 1;
+
+    requests[0].which_request_type = cormoran_zmk_custom_settings_Request_write_setting_tag;
+    cormoran_zmk_custom_settings_WriteSettingRequest *write =
+        &requests[0].request_type.write_setting;
+    write->has_setting = true;
+    write->setting.has_key = true;
+    copy_string(write->setting.key, sizeof(write->setting.key), "only_on_peripheral");
+    write->setting.has_source = true;
+    write->setting.source = 1;
+    write->has_value = true;
+    write->value.which_value_type = cormoran_zmk_custom_settings_SettingValue_int32_value_tag;
+    write->value.value_type.int32_value = 1;
+
+    requests[1].which_request_type = cormoran_zmk_custom_settings_Request_save_settings_tag;
+    requests[1].request_type.save_settings.has_scope = true;
+    requests[1].request_type.save_settings.scope = scope;
+    requests[2].which_request_type = cormoran_zmk_custom_settings_Request_discard_settings_tag;
+    requests[2].request_type.discard_settings.has_scope = true;
+    requests[2].request_type.discard_settings.scope = scope;
+    requests[3].which_request_type = cormoran_zmk_custom_settings_Request_reset_settings_tag;
+    requests[3].request_type.reset_settings.has_scope = true;
+    requests[3].request_type.reset_settings.scope = scope;
+
+    for (size_t i = 0; i < ARRAY_SIZE(requests); i++) {
+        bool locked_error = false;
+        bool unlocked_error = false;
+
+        zmk_studio_core_lock();
+        int locked = relay_lock_test_send(&requests[i], &locked_error);
+        zmk_studio_core_unlock();
+        int unlocked = relay_lock_test_send(&requests[i], &unlocked_error);
+        zmk_studio_core_lock();
+        LOG_INF("%s: custom_settings_relay_lock %s locked=%d/%d unlocked=%d/%d",
+                locked == 0 && locked_error && unlocked == 1 && !unlocked_error ? "PASS" : "FAIL",
+                names[i], locked, locked_error, unlocked, unlocked_error);
+    }
+    return 0;
+}
+
+SYS_INIT(custom_settings_relay_lock_test_init, APPLICATION, 99);
 #endif
