@@ -624,6 +624,10 @@ ZMK_CUSTOM_SETTING_ARRAY_DEFINE(my_layers, "my_module", "layers",
 follow the same naming pattern as the scalar `ZMK_CUSTOM_SETTING_DEFINE*`
 macros for zero-or-more constraints and/or custom bytes RPC converters.
 
+Saving an array setting stores all its active elements, including unsaved
+changes to the others. `zmk_custom_setting_store_array_element()` stores one
+element only, growing the array if needed, and changes nothing if it fails.
+
 > **Migrating from `ZMK_CUSTOM_SETTING_ARRAY_ELEMENT_DEFINE`**: older versions
 > of this module registered arrays one element at a time
 > (`ZMK_CUSTOM_SETTING_ARRAY_ELEMENT_DEFINE(name, subsys, key, index,
