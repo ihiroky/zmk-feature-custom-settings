@@ -377,6 +377,91 @@ int zmk_custom_setting_write_array_element(const struct zmk_custom_setting *cons
     return ret;
 }
 
+/* Grow the stored and the active length to at least array_size. */
+static int grow_stored_array_locked(const struct zmk_custom_setting *setting, uint32_t array_size) {
+    struct zmk_custom_setting_array_state *array_state = setting->array_state;
+
+    if (array_state->persistent_size < array_size) {
+        char name[SETTINGS_MAX_NAME_LEN];
+        int ret = array_size_storage_name(setting, name, sizeof(name));
+        if (ret == 0) {
+            ret = settings_save_one(name, &array_size, sizeof(array_size));
+        }
+        if (ret < 0) {
+            return ret;
+        }
+        set_array_persistent_size_locked(setting, array_size);
+    }
+
+    if (array_state->size < array_size) {
+        /* Shrinking leaves old values behind. Do not bring them back. */
+        for (uint32_t index = array_state->size; index < array_size; index++) {
+            if (!array_state->has_persistent[index]) {
+                copy_value(&array_state->values[index], &array_state->defaults[index]);
+                array_state->dirty[index] = false;
+            }
+        }
+        set_array_memory_size_locked(setting, array_size);
+    }
+    return 0;
+}
+
+static int store_array_element_locked(struct zmk_custom_setting *setting,
+                                      const struct zmk_custom_setting_value *value) {
+    struct zmk_custom_setting_array_state *array_state = setting->array_state;
+    uint32_t index = setting->array_index;
+
+    /* The length goes first. If the element then fails, the array only has an
+     * additional default element. The other way around, a later growth would
+     * bring back the element of a failed request. */
+    int ret = grow_stored_array_locked(setting, index + 1);
+    if (ret < 0) {
+        return ret;
+    }
+
+    char name[SETTINGS_MAX_NAME_LEN];
+    const void *data;
+    size_t len;
+    ret = setting_storage_name(setting, name, sizeof(name));
+    if (ret == 0) {
+        ret = value_to_storage(value, &data, &len);
+    }
+    if (ret == 0) {
+        ret = settings_save_one(name, data, len);
+    }
+    if (ret < 0) {
+        return ret;
+    }
+
+    copy_value(&array_state->values[index], value);
+    array_state->has_persistent[index] = true;
+    array_state->dirty[index] = false;
+    clear_temporary_locked(setting);
+    return 0;
+}
+
+int zmk_custom_setting_store_array_element(const struct zmk_custom_setting *const_setting,
+                                           const struct zmk_custom_setting_value *value) {
+    if (!const_setting || !value || !zmk_custom_setting_is_array(const_setting) ||
+        const_setting->array_index >= const_setting->array_state->max_size) {
+        return -EINVAL;
+    }
+
+    int ret = zmk_custom_setting_validate(const_setting, value);
+    if (ret < 0) {
+        return ret;
+    }
+
+    k_mutex_lock(&custom_settings_lock, K_FOREVER);
+    ret = store_array_element_locked((struct zmk_custom_setting *)const_setting, value);
+    k_mutex_unlock(&custom_settings_lock);
+
+    if (ret == 0) {
+        raise_setting_changed(const_setting, ZMK_CUSTOM_SETTING_CHANGED_SAVED);
+    }
+    return ret;
+}
+
 int zmk_custom_setting_array_push_back(const struct zmk_custom_setting *setting,
                                        const struct zmk_custom_setting_value *value,
                                        enum zmk_custom_setting_write_mode mode) {
@@ -615,21 +700,17 @@ int discard_array_element_locked(struct zmk_custom_setting *view) {
 
     set_array_memory_size_locked(view, array_state->persistent_size);
 
+    /* An empty value has no record in storage, so loading it changes nothing. */
+    copy_value(&array_state->values[index], &array_state->defaults[index]);
     if (array_state->has_persistent[index]) {
         /* No RAM-resident persistent_value copy is kept; re-read the
          * persisted value from flash straight into the buffer slot.
          * Discard is a rare, explicit user action, so a flash read here is
          * fine. */
         char name[SETTINGS_MAX_NAME_LEN];
-        int ret = setting_storage_name(view, name, sizeof(name));
-        if (ret == 0) {
-            ret = settings_load_subtree(name);
+        if (setting_storage_name(view, name, sizeof(name)) == 0) {
+            (void)settings_load_subtree(name);
         }
-        if (ret < 0) {
-            copy_value(&array_state->values[index], &array_state->defaults[index]);
-        }
-    } else {
-        copy_value(&array_state->values[index], &array_state->defaults[index]);
     }
     array_state->dirty[index] = false;
     clear_temporary_locked(view);

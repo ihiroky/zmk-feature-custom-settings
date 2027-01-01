@@ -865,6 +865,12 @@ int zmk_custom_setting_write_array_element(const struct zmk_custom_setting *sett
                                            const struct zmk_custom_setting_value *value,
                                            uint32_t array_size,
                                            enum zmk_custom_setting_write_mode mode);
+/* Write one array setting element and store only that element, growing the array
+ * to include it if needed. The other write functions store the whole array, and
+ * with it any unsaved change to the other elements. If this fails, the element
+ * keeps its previous value in RAM and in storage. */
+int zmk_custom_setting_store_array_element(const struct zmk_custom_setting *setting,
+                                           const struct zmk_custom_setting_value *value);
 /* Append one value to an array setting and grow the active length by one. */
 int zmk_custom_setting_array_push_back(const struct zmk_custom_setting *setting,
                                        const struct zmk_custom_setting_value *value,

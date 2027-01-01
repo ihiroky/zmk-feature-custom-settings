@@ -84,12 +84,20 @@ static int test_settings_load(struct settings_store *cs, const struct settings_l
     return first_error;
 }
 
+/* Fails the write after this many successful ones. Negative never fails. */
+static int test_settings_writes_until_failure = -1;
+
 static int test_settings_save(struct settings_store *cs, const char *name, const char *value,
                               size_t val_len) {
     ARG_UNUSED(cs);
 
+    if (test_settings_writes_until_failure >= 0 && test_settings_writes_until_failure-- == 0) {
+        return -EIO;
+    }
+
     struct test_settings_record *record = test_settings_find_record(name);
-    if (value == NULL) {
+    /* Like NVS, storing an empty value deletes the record. */
+    if (value == NULL || val_len == 0) {
         if (record) {
             record->present = false;
         }
@@ -257,6 +265,21 @@ ZMK_CUSTOM_SETTING_DEFINE(test_temp_filler_setting, "test", "temp_filler",
                           ZMK_CUSTOM_SETTING_CONFIDENTIALITY_RPC_PUBLIC,
                           ZMK_CUSTOM_SETTING_PERMISSION_UNSECURE,
                           ZMK_CUSTOM_SETTING_PERMISSION_UNSECURE, ZMK_CUSTOM_SETTING_NO_CONSTRAINT);
+
+/* Starts empty and grows on write, like a list of user-created entries. */
+static const struct zmk_custom_setting_value test_text_array_defaults[] = {
+    {.type = ZMK_CUSTOM_SETTING_VALUE_TYPE_STRING},
+    {.type = ZMK_CUSTOM_SETTING_VALUE_TYPE_STRING},
+    {.type = ZMK_CUSTOM_SETTING_VALUE_TYPE_STRING},
+    {.type = ZMK_CUSTOM_SETTING_VALUE_TYPE_STRING},
+};
+ZMK_CUSTOM_SETTING_ARRAY_DEFINE(test_text_array, "test", "text_array",
+                                ZMK_CUSTOM_SETTING_VALUE_TYPE_STRING, 4, 0,
+                                test_text_array_defaults,
+                                ZMK_CUSTOM_SETTING_CONFIDENTIALITY_RPC_PUBLIC,
+                                ZMK_CUSTOM_SETTING_PERMISSION_UNSECURE,
+                                ZMK_CUSTOM_SETTING_PERMISSION_UNSECURE,
+                                ZMK_CUSTOM_SETTING_NO_CONSTRAINT);
 
 ZMK_CUSTOM_SETTING_DEFINE(test_hid_usage_setting, "test", "hid_usage",
                           ZMK_CUSTOM_SETTING_VALUE_TYPE_INT32, ZMK_CUSTOM_SETTING_VALUE_INT32(4),
@@ -1068,6 +1091,75 @@ static int test_array_lifecycle(void) {
 /* insert_at/remove_at: memmove-based shift over the array's single
  * contiguous buffer (see zmk_custom_setting_array_insert_at/remove_at in
  * custom_settings.c), instead of requiring one write per shifted element. */
+#define TEXT(_value) (&ZMK_CUSTOM_SETTING_VALUE_STRING(_value))
+
+static const struct zmk_custom_setting *text_element(uint32_t index) {
+    return zmk_custom_setting_find_array_element("test", "text_array", index);
+}
+
+static bool text_is(uint32_t index, const char *expected) {
+    struct zmk_custom_setting_value value;
+    return zmk_custom_setting_read(text_element(index), &value) == 0 &&
+           strcmp(value.string_value, expected) == 0;
+}
+
+#define TEXT_CHECK(expr)                                                                           \
+    do {                                                                                           \
+        if (!(expr)) {                                                                             \
+            LOG_ERR("Array element check failed at line %d: %s", __LINE__, #expr);                 \
+            return -EINVAL;                                                                        \
+        }                                                                                          \
+    } while (0)
+
+static int test_array_element_store(void) {
+    const struct zmk_custom_setting *array = zmk_custom_setting_find_array("test", "text_array");
+    TEXT_CHECK(array);
+
+    /* Discarding an empty element, stored or skipped over, makes it empty again. */
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(2), TEXT("two")) == 0);
+    TEXT_CHECK(zmk_custom_setting_array_size(array) == 3 && text_is(0, "") && text_is(2, "two"));
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(1), TEXT("")) == 0);
+    for (uint32_t i = 0; i < 2; i++) {
+        TEXT_CHECK(zmk_custom_setting_write(text_element(i), TEXT("staged"),
+                                            ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY) == 0);
+        TEXT_CHECK(zmk_custom_setting_discard(text_element(i)) == 0);
+        TEXT_CHECK(text_is(i, "") && !zmk_custom_setting_has_unsaved_value(text_element(i)));
+    }
+    /* So does one that the whole-array save stored. */
+    TEXT_CHECK(zmk_custom_setting_save(array) == 0);
+    TEXT_CHECK(zmk_custom_setting_write(text_element(0), TEXT("staged"),
+                                        ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY) == 0);
+    TEXT_CHECK(zmk_custom_setting_discard(text_element(0)) == 0 && text_is(0, ""));
+    LOG_INF("PASS: custom_settings_discard_empty_array_element");
+
+    /* Storing one element leaves a change to another one unsaved. */
+    TEXT_CHECK(zmk_custom_setting_write(text_element(2), TEXT("staged"),
+                                        ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY) == 0);
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(0), TEXT("zero")) == 0);
+    TEXT_CHECK(zmk_custom_setting_has_unsaved_value(text_element(2)) && text_is(2, "staged"));
+    TEXT_CHECK(!zmk_custom_setting_has_unsaved_value(text_element(0)));
+    TEXT_CHECK(zmk_custom_setting_discard(array) == 0 && text_is(0, "zero") && text_is(2, "two"));
+    LOG_INF("PASS: custom_settings_store_array_element");
+
+    /* A failed write changes nothing, in RAM or after reading storage again. */
+    test_settings_writes_until_failure = 0;
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(0), TEXT("new")) < 0);
+    TEXT_CHECK(text_is(0, "zero") && !zmk_custom_setting_has_unsaved_value(text_element(0)));
+    TEXT_CHECK(zmk_custom_setting_discard(array) == 0 && text_is(0, "zero"));
+    /* Growing writes the length first, then the element. */
+    test_settings_writes_until_failure = 0;
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(3), TEXT("new")) < 0);
+    TEXT_CHECK(zmk_custom_setting_array_size(array) == 3);
+    test_settings_writes_until_failure = 1;
+    TEXT_CHECK(zmk_custom_setting_store_array_element(text_element(3), TEXT("new")) < 0);
+    TEXT_CHECK(zmk_custom_setting_discard(array) == 0 && text_is(3, ""));
+    TEXT_CHECK(!test_settings_has_record("custom_settings/test/text_array/3"));
+    test_settings_writes_until_failure = -1;
+    LOG_INF("PASS: custom_settings_store_array_element_failure");
+
+    return zmk_custom_setting_reset(array);
+}
+
 static int test_array_insert_remove(void) {
     const struct zmk_custom_setting *array_setting =
         zmk_custom_setting_find_array("test", "array_value");
@@ -2855,6 +2947,11 @@ static int custom_settings_test_init(void) {
     }
 
     ret = test_array_lifecycle();
+    if (ret < 0) {
+        return ret;
+    }
+
+    ret = test_array_element_store();
     if (ret < 0) {
         return ret;
     }

@@ -18,6 +18,9 @@ PASS: custom_settings_pop_back array[2]=3 size=2
 PASS: custom_settings_push_back array[2]=88 size=3
 PASS: custom_settings_save_all_active_array_items size=3
 PASS: custom_settings_push_back_full size=3
+PASS: custom_settings_discard_empty_array_element
+PASS: custom_settings_store_array_element
+PASS: custom_settings_store_array_element_failure
 PASS: custom_settings_insert_at_middle array={1,99,2}
 PASS: custom_settings_insert_at_end array={1,99,77}
 PASS: custom_settings_insert_at_out_of_range
