@@ -713,6 +713,11 @@ writable by its key with the ordinary firmware API and `GetSetting`/
 `WriteSetting` RPC, discoverable via the existing `key_prefix` scope filter
 (`ListSettingsRequest{scope:{key_prefix:"macro/"}}` returns every live
 entry), and covered by save/discard/reset scope operations.
+Discarding an entry that was never saved removes it.
+
+`zmk_custom_setting_keyspace_store()` stores an entry of a `BYTES` keyspace in a
+slot of your choice. It can rename a live entry without moving it, writes flash
+once, and changes nothing if it fails.
 
 Persisted entries survive a reboot with **no module code running on their
 behalf**: each entry persists under a stable per-slot storage record

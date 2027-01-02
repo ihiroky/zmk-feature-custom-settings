@@ -217,9 +217,7 @@ static void apply_scalar_default_locked(const struct zmk_custom_setting *setting
          * blob untouched here - a freshly bound slot starts empty
          * (blob.data == NULL) and is populated moments later either by
          * the settings-load value-apply step or by keyspace_write_blob()
-         * (create). This also means discard()/reset() on a keyspace entry
-         * with no persisted record are no-ops rather than reverting to a
-         * default unrelated to the entry's own key. */
+         * (create). */
         return;
     }
     int ret = store_scalar_value_locked(setting, setting_default_value(setting));
@@ -421,7 +419,7 @@ static bool setting_has_persistent_value(const struct zmk_custom_setting *settin
     return state_flag(setting, ZMK_CUSTOM_SETTING_STATE_HAS_PERSISTENT);
 }
 
-static void set_setting_has_persistent_value(const struct zmk_custom_setting *setting, bool value) {
+void set_setting_has_persistent_value(const struct zmk_custom_setting *setting, bool value) {
     if (zmk_custom_setting_is_array(setting) &&
         setting->array_index != ZMK_CUSTOM_SETTING_ARRAY_NONE) {
         *array_has_persistent_slot(setting) = value;
@@ -1326,6 +1324,15 @@ int zmk_custom_setting_discard(const struct zmk_custom_setting *const_setting) {
         if (ret < 0) {
             apply_scalar_default_locked(setting);
         }
+#if IS_ENABLED(CONFIG_ZMK_CUSTOM_SETTINGS_KEYSPACE)
+    } else if (zmk_custom_setting_keyspace_of(setting)) {
+        /* This entry was never saved, so discarding it means it ceases to exist,
+         * silently like in zmk_custom_setting_reset. */
+        keyspace_release_slot_for_setting_locked(
+            (struct zmk_custom_setting_keyspace *)zmk_custom_setting_keyspace_of(setting), setting);
+        k_mutex_unlock(&custom_settings_lock);
+        return 0;
+#endif
     } else {
         apply_scalar_default_locked(setting);
     }

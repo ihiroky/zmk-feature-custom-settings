@@ -253,6 +253,9 @@ void clear_temporary_locked(const struct zmk_custom_setting *setting);
  * value. */
 void set_setting_dirty(const struct zmk_custom_setting *setting, bool dirty);
 
+/* Mark whether storage has a value for `setting`. */
+void set_setting_has_persistent_value(const struct zmk_custom_setting *setting, bool value);
+
 /* Persist `setting`'s current in-memory value to flash. Caller holds
  * custom_settings_lock. */
 int save_setting_locked(const struct zmk_custom_setting *setting);

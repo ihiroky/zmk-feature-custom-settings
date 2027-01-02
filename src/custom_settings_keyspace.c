@@ -452,6 +452,74 @@ int zmk_custom_setting_keyspace_create(struct zmk_custom_setting_keyspace *keysp
     return 0;
 }
 
+int zmk_custom_setting_keyspace_store(struct zmk_custom_setting_keyspace *keyspace, uint32_t index,
+                                      const char *key, const void *payload, size_t size) {
+    if (!keyspace || !key || (!payload && size > 0) || index >= keyspace->max_entries ||
+        keyspace->value_type != ZMK_CUSTOM_SETTING_VALUE_TYPE_BYTES ||
+        !keyspace_key_matches_prefix(keyspace, key)) {
+        return -EINVAL;
+    }
+    if (size > keyspace->max_size) {
+        return -EMSGSIZE;
+    }
+    size_t key_len = bounded_strlen(key, keyspace->max_key_len);
+    if (key_len >= keyspace->max_key_len) {
+        return -ENAMETOOLONG;
+    }
+    size_t blob_size = key_len + 1 + size;
+
+    k_mutex_lock(&custom_settings_lock, K_FOREVER);
+    struct zmk_custom_setting_keyspace_slot *slot = &keyspace->slots[index];
+    int ret;
+    int owner = keyspace_slot_index_for_key_locked(keyspace, key);
+    if (owner >= 0 && owner != (int)index) {
+        ret = -EEXIST;
+        goto unlock;
+    }
+    /* Ensure room first, so that RAM can follow once storage is written. */
+    size_t others = zmk_custom_setting_large_pool_used(keyspace->large_pool);
+    if (slot->in_use && slot->state.blob.data != NULL) {
+        others -= slot->state.blob.size;
+    }
+    if (others + blob_size > keyspace->large_pool->size) {
+        ret = -ENOSPC;
+        goto unlock;
+    }
+
+    bool created = !slot->in_use;
+    if (created) {
+        keyspace_bind_slot_locked(keyspace, index);
+    }
+    memcpy(keyspace_blob_scratch, key, key_len + 1);
+    if (size > 0) {
+        memcpy(keyspace_blob_scratch + key_len + 1, payload, size);
+    }
+    char name[SETTINGS_MAX_NAME_LEN];
+    ret = setting_storage_name(&slot->setting, name, sizeof(name));
+    if (ret == 0 && settings_save_one(name, keyspace_blob_scratch, blob_size) != 0) {
+        ret = -EIO;
+    }
+    if (ret == 0) {
+        ret = blob_store_set_raw(&slot->setting, keyspace_blob_scratch, blob_size);
+    }
+    if (ret < 0) {
+        if (created) {
+            keyspace_release_slot_locked(keyspace, index);
+        }
+        goto unlock;
+    }
+    clear_temporary_locked(&slot->setting);
+    set_setting_has_persistent_value(&slot->setting, true);
+    set_setting_dirty(&slot->setting, false);
+
+unlock:
+    k_mutex_unlock(&custom_settings_lock);
+    if (ret == 0) {
+        raise_setting_changed(&slot->setting, ZMK_CUSTOM_SETTING_CHANGED_SAVED);
+    }
+    return ret;
+}
+
 int zmk_custom_setting_keyspace_delete(struct zmk_custom_setting_keyspace *keyspace,
                                        const char *key) {
     if (!keyspace || !key) {

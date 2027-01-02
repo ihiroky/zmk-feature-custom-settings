@@ -53,6 +53,9 @@ PASS: custom_settings_pool_persist_discard size=100
 PASS: custom_settings_pool_string_member value=hello
 PASS: custom_settings_keyspace_large_value size=100
 PASS: custom_settings_keyspace_pool_overcommit created=4 max_entries=8
+PASS: custom_settings_keyspace_store
+PASS: custom_settings_keyspace_store_failure
+PASS: custom_settings_discard_unsaved_keyspace_entry
 PASS: custom_settings_initialized_event count=1
 PASS: custom_settings_public_suppress suppressed=0 after=1
 PASS: split_peripheral_relay

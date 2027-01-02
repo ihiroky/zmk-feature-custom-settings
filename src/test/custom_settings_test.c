@@ -2906,6 +2906,92 @@ static int test_keyspace_pool_overcommit(void) {
     return 0;
 }
 
+static bool entry_is(const char *key, const void *payload, size_t size) {
+    const struct zmk_custom_setting *entry =
+        zmk_custom_setting_keyspace_find(&test_blob_keyspace, key);
+    uint8_t bytes[TEST_KEYSPACE_LARGE_MAX_SIZE];
+    size_t read = 0;
+    return entry && zmk_custom_setting_read_into(entry, bytes, sizeof(bytes), &read, NULL) == 0 &&
+           read == size && memcmp(bytes, payload, size) == 0;
+}
+
+static int test_keyspace_store(void) {
+    struct zmk_custom_setting_keyspace *keyspace = &test_blob_keyspace;
+    const struct zmk_custom_setting *second = &keyspace->slots[1].setting;
+    uint8_t big[TEST_KEYSPACE_LARGE_MAX_SIZE + 1];
+    memset(big, 0x5a, sizeof(big));
+
+    /* Creates in the given slot, and replaces the payload and key in place. */
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 1, "blob/a", "one", 3) == 0);
+    TEXT_CHECK(!keyspace->slots[0].in_use && entry_is("blob/a", "one", 3));
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 1, "blob/b", big, 100) == 0);
+    TEXT_CHECK(!zmk_custom_setting_keyspace_find(keyspace, "blob/a"));
+    TEXT_CHECK(zmk_custom_setting_keyspace_find(keyspace, "blob/b") == second);
+    TEXT_CHECK(entry_is("blob/b", big, 100) && !zmk_custom_setting_has_unsaved_value(second));
+    TEXT_CHECK(zmk_custom_setting_write_bytes(second, "two", 3,
+                                              ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY) == 0);
+    TEXT_CHECK(zmk_custom_setting_discard(second) == 0 && entry_is("blob/b", big, 100));
+    LOG_INF("PASS: custom_settings_keyspace_store");
+
+    /* A failure changes neither RAM nor storage. */
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 0, "blob/b", "x", 1) == -EEXIST);
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 2, "blob/c", "x", 1) == -EINVAL);
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 0, "other/c", "x", 1) == -EINVAL);
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 0, "blob/c", big, 101) == -EMSGSIZE);
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 0, "blob/0123456789a", "x", 1) ==
+               -ENAMETOOLONG);
+    test_settings_writes_until_failure = 0;
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 0, "blob/c", "x", 1) == -EIO);
+    test_settings_writes_until_failure = 0;
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(keyspace, 1, "blob/c", "x", 1) == -EIO);
+    test_settings_writes_until_failure = -1;
+    TEXT_CHECK(!keyspace->slots[0].in_use && entry_is("blob/b", big, 100));
+    TEXT_CHECK(!zmk_custom_setting_has_unsaved_value(second));
+    TEXT_CHECK(zmk_custom_setting_discard(second) == 0 && entry_is("blob/b", big, 100));
+    struct zmk_custom_setting_keyspace *small = &test_overcommit_keyspace;
+    for (uint32_t i = 0; i < 3; i++) {
+        char key[] = "oc/0123456";
+        key[3] += i;
+        TEXT_CHECK(zmk_custom_setting_keyspace_store(small, i, key, big, 16) == 0);
+    }
+    /* A slot's own share of a nearly full pool is free for its replacement. */
+    const size_t used = zmk_custom_setting_large_pool_used(small->large_pool);
+    TEXT_CHECK(used + 20 > small->large_pool->size);
+    for (uint32_t i = 0; i < 3; i++) {
+        memset(big, i, sizeof(big));
+        char key[] = "oc/9876543";
+        key[3] -= i;
+        TEXT_CHECK(zmk_custom_setting_keyspace_store(small, i, key, big, 16) == 0);
+    }
+    TEXT_CHECK(zmk_custom_setting_large_pool_used(small->large_pool) == used);
+    for (uint32_t i = 0; i < 3; i++) {
+        size_t read = 0;
+        uint8_t bytes[16];
+        memset(big, i, sizeof(big));
+        TEXT_CHECK(zmk_custom_setting_discard(&small->slots[i].setting) == 0);
+        TEXT_CHECK(zmk_custom_setting_read_into(&small->slots[i].setting, bytes, sizeof(bytes),
+                                                &read, NULL) == 0);
+        TEXT_CHECK(read == 16 && memcmp(bytes, big, 16) == 0);
+    }
+    TEXT_CHECK(zmk_custom_setting_keyspace_store(small, 3, "oc/3", "x", 1) == -ENOSPC);
+    TEXT_CHECK(!small->slots[3].in_use);
+    memset(big, 0x5a, sizeof(big));
+    TEXT_CHECK(zmk_custom_settings_reset_scope("test", NULL, "oc/", NULL) == 0);
+    LOG_INF("PASS: custom_settings_keyspace_store_failure");
+
+    /* Discarding an entry that was never saved removes it. */
+    const struct zmk_custom_setting_value value = {
+        .type = ZMK_CUSTOM_SETTING_VALUE_TYPE_BYTES, .size = 1, .bytes_value = {1}};
+    TEXT_CHECK(zmk_custom_setting_keyspace_create(keyspace, "blob/new", &value,
+                                                  ZMK_CUSTOM_SETTING_WRITE_MODE_MEMORY, NULL) == 0);
+    TEXT_CHECK(zmk_custom_settings_discard_scope("test", NULL, "blob/", NULL) == 0);
+    TEXT_CHECK(!keyspace->slots[0].in_use && entry_is("blob/b", big, 100));
+    TEXT_CHECK(zmk_custom_setting_keyspace_delete(keyspace, "blob/b") == 0);
+    TEXT_CHECK(zmk_custom_setting_large_pool_used(keyspace->large_pool) == 0);
+    LOG_INF("PASS: custom_settings_discard_unsaved_keyspace_entry");
+    return 0;
+}
+
 /* Runs after every settings_load / discard-driven settings_load_subtree above:
  * zmk_custom_settings_initialized must have fired exactly once, at the very
  * first (boot) load, and not again on any of the later targeted reloads. */
@@ -3027,6 +3113,11 @@ static int custom_settings_test_init(void) {
     }
 
     ret = test_keyspace_pool_overcommit();
+    if (ret < 0) {
+        return ret;
+    }
+
+    ret = test_keyspace_store();
     if (ret < 0) {
         return ret;
     }
