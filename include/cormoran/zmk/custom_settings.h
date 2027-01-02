@@ -1258,6 +1258,14 @@ int zmk_custom_setting_keyspace_create(struct zmk_custom_setting_keyspace *keysp
                                        enum zmk_custom_setting_write_mode mode,
                                        const struct zmk_custom_setting **out_setting);
 
+/* Store one entry of a BYTES keyspace in slot `index` with a single write,
+ * replacing both the key and the payload of the entry that is there, if any.
+ * Changes neither RAM nor storage on failure: -EIO if storage could not be
+ * written, -EEXIST if another slot has `key`, -ENOSPC if the pool has no room,
+ * -EMSGSIZE, -ENAMETOOLONG or -EINVAL for invalid arguments. */
+int zmk_custom_setting_keyspace_store(struct zmk_custom_setting_keyspace *keyspace, uint32_t index,
+                                      const char *key, const void *payload, size_t size);
+
 /* Delete one entry by key: erases its persisted storage record (if any) and
  * releases its slot back to the pool for reuse. Returns -ENOENT if `key` has
  * no live slot in this keyspace. */
